@@ -77,11 +77,22 @@ def make_backup(cur: pd.DataFrame, path_src: str, dir_backup: str, keep: int = 3
 
     csv_text = cur.to_csv(index=False, sep=";", lineterminator="\n")
 
-    if os.path.exists(target):
-        name = f"{name}_{dt.datetime.now():%H%M}"
-        target = os.path.join(dir_backup, name + ".zip")
-    entries = [(name + ".csv", csv_text.encode("utf-8-sig"))]
-    write_zip(target, entries)
+    base = name
+    suffix = 1
+    while True:
+        try:
+            with open(target, "xb"):
+                pass
+            break
+        except FileExistsError:
+            suffix += 1
+            name = f"{base}_{suffix:03d}"
+            target = os.path.join(dir_backup, name + ".zip")
+    try:
+        write_zip(target, [(name + ".csv", csv_text.encode("utf-8-sig"))])
+    except Exception:
+        os.remove(target)
+        raise
     size = os.path.getsize(target) / 1024
     print(f"резерв создан: {os.path.basename(target)}  ({size:.0f} КБ, {len(cur)} строк)")
 
@@ -94,16 +105,27 @@ def make_backup(cur: pd.DataFrame, path_src: str, dir_backup: str, keep: int = 3
     return target
 
 
+class InvalidLedger(RuntimeError):
+    """Проверка общей таблицы не пройдена до записи."""
+
+
 def append_to_ledger(zad: pd.DataFrame, path: str, week_from: str, week_to: str,
                      dir_backup: str, backup_keep: int = 30, today=None,
-                     dry=False) -> tuple:
+                     dry=False, validate=None) -> tuple:
     """Дописывает отсутствующие ключи, проверяя совпадение недели и создавая резерв.
 
     Возвращает общую таблицу и счётчики; dry вычисляет результат без записи."""
     cur = read_ledger(path)
     print(f"накопительная таблица прочитана: {len(cur)} строк")
 
-    is_new = ~row_keys(zad).isin(set(row_keys(cur))).values
+    for source, frame in (("задания", zad), ("история", cur)):
+        keys = row_keys(frame)
+        if (norm_id(frame["ID звонка"]).isna().any()
+                or frame["Категория нарушения"].astype("string").fillna("").str.strip().eq("").any()):
+            raise RuntimeError(f"{source}: пустой ID звонка или категория")
+        if keys.duplicated().any():
+            raise RuntimeError(f"{source}: повтор ключа ID звонка + категория, запись отменена")
+    is_new = ~row_keys(zad).isin(row_keys(cur)).values
     fresh = zad[is_new].copy()
     info = {"в файле": len(cur), "в заданиях": len(zad),
             "уже есть": int(len(zad) - len(fresh)), "новых": int(len(fresh))}
@@ -120,24 +142,24 @@ def append_to_ledger(zad: pd.DataFrame, path: str, week_from: str, week_to: str,
     if 0 < info["уже есть"] < len(zad):
         print(f"часть строк недели уже в файле ({info['уже есть']}) — дописываются только новые")
 
-    if len(fresh) == 0:
-        print("Все строки уже есть в audit_ledger — ничего не дописываем, резерв не создаём.")
-        return cur, info
-
-    if dry:
-        print(f"[DRY_RUN] создал бы резерв и дописал {len(fresh)} строк в {path}")
-        return pd.concat([cur, fresh], ignore_index=True), info
-
-    stamp = pd.Timestamp(today).strftime("%d_%m_%y") if today else dt.datetime.now().strftime("%d_%m_%y")
-    ensure_writable(path)
-    make_backup(cur, path, dir_backup, backup_keep, stamp)
-
     start_no = pd.to_numeric(cur["№"], errors="coerce").max()
     start_no = 0 if pd.isna(start_no) else int(start_no)
     fresh["№"] = range(start_no + 1, start_no + 1 + len(fresh))
     fresh = fresh[LEDGER_COLUMNS]
     combined = pd.concat([cur, fresh], ignore_index=True)
 
+    if validate is not None and not validate(combined):
+        raise InvalidLedger("самопроверка мер не прошла")
+    if len(fresh) == 0:
+        print("Все строки уже есть в audit_ledger — ничего не дописываем, резерв не создаём.")
+        return cur, info
+    if dry:
+        print(f"[DRY_RUN] создал бы резерв и дописал {len(fresh)} строк в {path}")
+        return combined, info
+
+    stamp = pd.Timestamp(today).strftime("%d_%m_%y") if today else dt.datetime.now().strftime("%d_%m_%y")
+    ensure_writable(path)
+    make_backup(cur, path, dir_backup, backup_keep, stamp)
 
     wb = Workbook()
     ws = wb.active

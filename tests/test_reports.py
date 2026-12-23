@@ -221,7 +221,9 @@ def test_dynamics_uses_order_month_and_has_shares(tmp_path):
     from reports.build_reports import write_dynamics_report, DYN_LABELS, CATEGORIES
     path = tmp_path / "dyn.xlsx"
     # Аудит в декабре, заказ в ноябре: проверка входит в ноябрь.
-    write_dynamics_report(_week_df(), "2026-11", (100, 20), str(path),
+    pairs = {(400001, "Грубая интонация"), (400001, "Не названа компания"),
+             (400004, "Грубая интонация")}
+    write_dynamics_report(_week_df(), "2026-11", (100, 20, pairs), str(path),
                           excluded_triggers=["автоинформатор"])
     wb = load_workbook(path, data_only=True)
     ws = wb["Динамика"]
@@ -230,7 +232,7 @@ def test_dynamics_uses_order_month_and_has_shares(tmp_path):
     assert rows["Всего звонков (датасет)"] == (100, 1)
     assert rows["С нарушениями (датасет)"] == (20, 0.2)
     assert rows["Проверено аудитом (звонков)"] == (3, 0.03)
-    assert rows["Строк проверок"][0] == 4
+    assert rows["Строк проверок"] == (4, pytest.approx(2 / 3))
     assert rows["Грубая интонация"][0] == 1
     assert len(rows) == len(DYN_LABELS) == 10 + len(CATEGORIES)
     assert all(isinstance(row[1], (int, float)) for row in rows.values())

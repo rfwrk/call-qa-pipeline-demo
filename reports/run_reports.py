@@ -27,7 +27,7 @@ from reports.build_reports import (
     write_throughput_report, write_check_report, write_result_report,
     write_dynamics_report, latest_output, add_branches,
 )
-from reports.ledger import append_to_ledger, read_ledger
+from reports.ledger import InvalidLedger, append_to_ledger
 from reports.selftest import selftest
 
 ROOT = config_default.ROOT
@@ -65,21 +65,24 @@ def run_reports(cfg, week_from=None, week_to=None, today=None,
     selected_month = dyn_month or cfg["reports"].get("dyn_month")
     months = [selected_month] if selected_month else months_in_week(week_from, week_to)
 
-    # дозапись с гейтами
-    combined, info = append_to_ledger(zad, ledger_path, week_from, week_to,
-                                      backup_dir, cfg["reports"].get("backup_keep", 30),
-                                      today=today, dry=dry_run)
-    print("  " + " | ".join(f"{k}: {v}" for k, v in info.items()))
+    def validate(candidate):
+        checked = load_ledger(candidate)
+        return all(selftest(checked, month=month,
+                            excluded_triggers=cfg["reports"].get("excluded_triggers", []))
+                   for month in months)
 
-    gs = load_ledger(combined if dry_run else read_ledger(ledger_path))
-
-    # самопроверка мер: расхождение -> отчёты не пишутся
-    if not all(selftest(gs, month=month,
-                        excluded_triggers=cfg["reports"].get("excluded_triggers", []))
-               for month in months):
+    try:
+        combined, info = append_to_ledger(
+            zad, ledger_path, week_from, week_to, backup_dir,
+            cfg["reports"].get("backup_keep", 30), today=today, dry=dry_run,
+            validate=validate)
+    except InvalidLedger:
         if strict:
-            raise RuntimeError("самопроверка мер не прошла (STRICT)")
-        return {"ok": False, "week": (week_from, week_to), "info": info, "reports": []}
+            raise
+        return {"ok": False, "week": (week_from, week_to), "info": {}, "reports": []}
+
+    print("  " + " | ".join(f"{k}: {v}" for k, v in info.items()))
+    gs = load_ledger(combined)
 
     if dry_run:
         print("DRY_RUN: отчёты не записаны")
@@ -93,11 +96,11 @@ def run_reports(cfg, week_from=None, week_to=None, today=None,
         if not path:
             warn(f"датасет за {month} не найден — выпуск остановлен")
             return {"ok": False, "week": (week_from, week_to), "info": info, "reports": []}
-        total, errors, _ = all_data_stats(
+        total, errors, _, pairs = all_data_stats(
             path, str(start.date()), str(end.date()),
-            cfg["reports"].get("excluded_triggers", []))
+            cfg["reports"].get("excluded_triggers", []), include_pairs=True)
         print(f"   датасет {month}: всего {total}, с нарушениями {errors}")
-        stats[month] = (total, errors)
+        stats[month] = (total, errors, pairs)
 
     report_ledger = add_branches(cfg, gs, warn)
     week = slice_week(report_ledger, week_from, week_to)

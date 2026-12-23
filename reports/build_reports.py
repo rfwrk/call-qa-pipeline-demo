@@ -267,7 +267,6 @@ def shares(r: dict, total_calls=None, total_errors=None) -> dict:
     if total_calls is not None:
         s["всего звонков, доля"] = 1.0
         s["с нарушениями, доля"] = div(total_errors or 0, total_calls)
-    s["охват"] = div(r["строк"], total_errors) if total_errors else 1.0
     s["доля плохой записи"] = div(r["плохая запись"], r["строк"])
     s["доля строк без плохой"] = div(r["строк без плохой"], r["строк"])
     s["доля не выявлен"] = div(r["не выявлен"], r["строк без плохой"])
@@ -292,7 +291,8 @@ def all_data_path(bi_dir: str, month: str):
     return None
 
 
-def all_data_stats(path: str, date_from: str, date_to: str, excluded_triggers=()) -> tuple:
+def all_data_stats(path: str, date_from: str, date_to: str, excluded_triggers=(),
+                   *, include_pairs=False) -> tuple:
     """(всего звонков, с нарушениями, последняя дата с данными) — средствами pandas."""
     if path.endswith(".parquet"):
         df = pd.read_parquet(path)
@@ -335,7 +335,8 @@ def all_data_stats(path: str, date_from: str, date_to: str, excluded_triggers=()
             if not is_blank(trg) and str(trg).strip() in excluded_triggers:
                 continue
             slot_pairs.add((rid, str(cat).strip()))
-    return total, len(slot_pairs), last
+    result = total, len({rid for rid, _ in slot_pairs}), last
+    return (*result, slot_pairs) if include_pairs else result
 
 
 # ---------------------------------------------------------------- запись отчётов
@@ -533,18 +534,28 @@ def write_dynamics_report(ledger_all, month, bi_stats, out_path, past_path=None,
     from openpyxl import load_workbook
     from demo.dates import RU_MONTHS
 
-    total, errors = bi_stats
+    total, errors = bi_stats[:2]
+    allowed = bi_stats[2] if len(bi_stats) == 3 else None
     start = pd.Timestamp(month + "-01")
     end = start + pd.offsets.MonthEnd(0)
     header = f"{RU_MONTHS[start.month].capitalize()} {start.year}"
-    r = measures(slice_period(ledger_all, "Дата заказа", start, end), excluded_triggers)
+    current = slice_period(ledger_all, "Дата заказа", start, end)
+    r = measures(current, excluded_triggers)
+    # Объём работы включает все проверки. Охват считается только по парам из BI.
+    if allowed is not None:
+        checked = set(zip(norm_id(current["ID звонка"]),
+                          current["Категория нарушения"].str.strip()))
+        covered = len(checked & allowed)
+        coverage = div(covered, len(allowed))
+    else:
+        coverage = None  # без ключей BI охват неизвестен
     counts = [total, errors, r["звонков"], r["строк"], r["плохая запись"],
               r["не выявлен"], r["подтверждено"], r["сторона оператора"],
               r["в контексте"], r["вне контекста"]]
     counts += [r["категория|" + category] for category in CATEGORIES]
     ss = shares(r, total, errors)
     ratios = [ss["всего звонков, доля"], ss["с нарушениями, доля"],
-              div(r["звонков"], total), div(r["строк"], errors),
+              div(r["звонков"], total), coverage,
               ss["доля плохой записи"], ss["доля не выявлен"],
               ss["доля подтверждено"], ss["доля стороны оператора"],
               ss["доля в контексте"], ss["доля вне контекста"]]
@@ -574,7 +585,16 @@ def write_dynamics_report(ledger_all, month, bi_stats, out_path, past_path=None,
     for row, (label, count, ratio) in enumerate(zip(DYN_LABELS, counts, ratios), start=3):
         ws.cell(row, 1, label)
         ws.cell(row, target, count)
-        ws.cell(row, target + 1, ratio).number_format = "0.0%"
+        cell = ws.cell(row, target + 1)
+        cell.value = ratio
+        cell.number_format = "0.0%"
+        if label == "Строк проверок":
+            cell.comment = None
+        if label == "Строк проверок" and allowed is not None:
+            from openpyxl.comments import Comment
+            cell.comment = Comment(
+                f"Охват пар звонок + категория: {covered} из {len(allowed)}. "
+                "Количество слева включает все проверки.", "ordersmith")
 
     weekly = wb["По неделям"]
     weekly.delete_rows(1, weekly.max_row)

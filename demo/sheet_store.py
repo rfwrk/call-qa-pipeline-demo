@@ -57,7 +57,9 @@ class XlsxBackend:
         self.path = resolve_path(cfg["sheets"]["workbook"])
         if not os.path.exists(self.path):
             wb = Workbook()
-            wb.remove(wb.active)
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            wb.active.title = cfg["sheets"]["current_sheet"]
+            wb.active.append(BOARD_HEADERS)
             save_workbook(wb, self.path)
 
     def _load(self):

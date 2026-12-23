@@ -13,7 +13,7 @@ import hashlib
 import datetime as dt
 
 import demo.progress as pr
-from demo.stable_io import write_zip, read_zip_entries, zip_contains
+from demo.stable_io import write_zip, read_zip_entries
 
 
 def months_between(ref_y, ref_m, y, m) -> int:
@@ -285,12 +285,18 @@ def archive_old_tasks(cfg, today: dt.date):
             entries = []
             if os.path.exists(zip_path):
                 entries = read_zip_entries(zip_path)
-            if fname not in [n for n, _ in entries]:
-                entries.append((fname, raw))
-            write_zip(zip_path, entries)
+            previous = [data for name, data in entries if name == fname]
+            if previous and previous != [raw]:
+                pr.warn(f"{fname}: в архиве другая версия, исходник сохранён")
+                skipped += 1
+                continue
+            if not previous:
+                write_zip(zip_path, entries + [(fname, raw)])
 
-            ok = zip_contains(zip_path, fname)
-            if ok:
+            saved = [data for name, data in read_zip_entries(zip_path) if name == fname]
+            with open(src, "rb") as current:
+                unchanged = current.read() == raw
+            if saved == [raw] and unchanged:
                 os.remove(src)
                 archived += 1
             else:

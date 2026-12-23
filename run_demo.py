@@ -416,7 +416,9 @@ def stage_summary(sc: Scenario):
         wb = load_workbook(report_path("dyn"), read_only=True, data_only=True)
         rows = list(wb["Динамика"].values)
         dynamics_ok &= (rows[0][1] == "Ноябрь 2026"
-                        and tuple(row[1] for row in rows[2:4]) == expected_stats
+                        and tuple(row[1] for row in rows[2:4]) == expected_stats == (7871, 1717)
+                        and abs(rows[3][2] - 1717 / 7871) < 1e-10
+                        and abs(rows[5][2] - (971 if folder == "07.12.2026" else 1082) / 2015) < 1e-10
                         and all(isinstance(row[2], (int, float)) for row in rows[2:]))
         wb.close()
         expected_periods.append(f"Период {pd.Timestamp(start):%d.%m.%Y} - {pd.Timestamp(end):%d.%m.%Y}")
